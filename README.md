@@ -39,9 +39,11 @@
 - **Status Updates** - Real-time status tracking
 
 ### 📧 Email Integration
-- **Outlook Integration** - Parse job descriptions from emails automatically
-- **Smart Detection** - Identify job-related emails
-- **One-Click Import** - Extract and import job requirements
+- **Outlook Integration** - Multi-tenant OAuth support for any Microsoft/Outlook account
+- **Smart Detection** - AI-powered job description extraction from emails
+- **One-Click Import** - Automatic parsing and import of job requirements
+- **Privacy-Focused** - Only reads job-related emails, no data storage
+- **See Setup Guide**: [OUTLOOK_JOB_IMPORT_SETUP.md](./OUTLOOK_JOB_IMPORT_SETUP.md)
 
 ### 💼 Candidate Database
 - **Resume Management** - Store and manage multiple resume versions per candidate

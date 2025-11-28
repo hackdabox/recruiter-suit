@@ -23,6 +23,9 @@ import iLabor360Routes from './routes/iLabor360Routes';
 import outlookRoutes from './routes/outlookRoutes';
 import outlookService from './services/outlookService';
 
+// Import JavaScript route for opening Outlook
+const outlookOpenRoutes = require('../routes/outlookOpen');
+
 console.log('About to import matching routes...');
 import matchingRoutes from './routes/matchingRoutes';
 console.log('Matching routes imported successfully:', typeof matchingRoutes);
@@ -132,6 +135,7 @@ app.use('/api/job-pipeline', jobPipelineRoutes);
 app.use('/api/salary', salaryRoutes);
 app.use('/api/ilabor360', iLabor360Routes);
 app.use('/api/outlook', outlookRoutes);
+app.use('/api/outlook', outlookOpenRoutes);
 console.log('Registering matching routes at /api/matching');
 app.use('/api/matching', matchingRoutes);
 console.log('Matching routes registered successfully');

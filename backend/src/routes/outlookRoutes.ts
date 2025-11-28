@@ -292,4 +292,254 @@ router.delete('/resumes/clear', async (req: Request, res: Response): Promise<voi
   }
 });
 
+/**
+ * POST /api/outlook/initiate-auth
+ * Initiate OAuth flow for job description import
+ */
+router.post('/initiate-auth', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { email } = req.body;
+    if (!email) {
+      res.status(400).json({ error: 'Email is required' });
+      return;
+    }
+
+    if (!outlookService.isConfigured()) {
+      res.status(500).json({
+        error: 'Outlook service not configured. Please check environment variables.',
+        configured: false
+      });
+      return;
+    }
+
+    const authUrl = await outlookService.getAuthUrl(email);
+    
+    res.json({ 
+      success: true,
+      authUrl,
+      message: 'Please complete authentication in the popup window'
+    });
+  } catch (error: any) {
+    console.error('Error initiating auth:', error);
+    res.status(500).json({ error: 'Failed to initiate authentication' });
+  }
+});
+
+/**
+ * GET /api/outlook/callback
+ * OAuth callback for job description import (alternative to /auth/callback)
+ */
+router.get('/callback', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { code, state, error: oauthError } = req.query;
+    
+    if (oauthError) {
+      console.error('OAuth error:', oauthError);
+      res.send(`
+        <html>
+          <body>
+            <script>
+              window.opener.postMessage({ type: 'outlook-auth', success: false, error: '${oauthError}' }, '*');
+              window.close();
+            </script>
+            <p>Authentication failed. You can close this window.</p>
+          </body>
+        </html>
+      `);
+      return;
+    }
+
+    if (!code || !state) {
+      res.send(`
+        <html>
+          <body>
+            <script>
+              window.opener.postMessage({ type: 'outlook-auth', success: false, error: 'Invalid callback parameters' }, '*');
+              window.close();
+            </script>
+            <p>Invalid request. You can close this window.</p>
+          </body>
+        </html>
+      `);
+      return;
+    }
+
+    // The TypeScript service uses different method signature
+    const result = await outlookService.acquireTokenByCode(code as string, state as string);
+    
+    // Store the token for this user (email)
+    userTokens.set(state as string, {
+      accessToken: result.accessToken,
+      expiresOn: result.expiresOn
+    });
+    
+    console.log(`✅ Token stored for user: ${state}`);
+    
+    // Send message to parent window and close popup
+    res.send(`
+      <html>
+        <body>
+          <script>
+            window.opener.postMessage({ 
+              type: 'outlook-auth', 
+              success: true, 
+              email: '${state}'
+            }, '*');
+            setTimeout(() => window.close(), 1000);
+          </script>
+          <div style="font-family: Arial; text-align: center; padding: 50px;">
+            <h2 style="color: #10B981;">✓ Authentication Successful!</h2>
+            <p>You can now close this window and return to the application.</p>
+            <p style="color: #6B7280; font-size: 14px;">This window will close automatically...</p>
+          </div>
+        </body>
+      </html>
+    `);
+  } catch (error: any) {
+    console.error('Error in auth callback:', error);
+    res.send(`
+      <html>
+        <body>
+          <script>
+            window.opener.postMessage({ type: 'outlook-auth', success: false, error: 'Authentication failed' }, '*');
+            window.close();
+          </script>
+          <p>Authentication failed. You can close this window.</p>
+        </body>
+      </html>
+    `);
+  }
+});
+
+/**
+ * POST /api/outlook/import
+ * Import job description from LOCAL Outlook (no OAuth needed)
+ * Accesses Outlook directly via COM automation if Outlook is installed
+ */
+router.post('/import', async (req: Request, res: Response): Promise<void> => {
+  try {
+    console.log('📧 Accessing local Outlook application...');
+    
+    // Use local Outlook service (no authentication needed)
+    const localOutlookService = require('../../services/localOutlookService');
+    
+    // Check if Outlook is available
+    const isAvailable = await localOutlookService.isOutlookAvailable();
+    if (!isAvailable) {
+      res.status(503).json({ 
+        error: 'Outlook is not running on this computer. Please open Outlook and try again.',
+        success: false
+      });
+      return;
+    }
+
+    // Get the latest job description attachment
+    const attachment = await localOutlookService.getLatestJobDescription();
+    
+    if (!attachment) {
+      res.status(404).json({ 
+        error: 'No job description files found in recent Outlook emails',
+        success: false
+      });
+      return;
+    }
+
+    console.log(`📎 Found: ${attachment.FileName} from "${attachment.Subject}"`);
+
+    // Parse the file using existing parser service
+    const parserService = require('../services/parserService').default;
+    let parsedJob: any = {};
+
+    try {
+      // Extract text from the file
+      const text = await parserService.extractText(attachment.FilePath);
+      
+      // Try AI parsing first
+      const groqService = require('../services/groqService').default;
+      try {
+        parsedJob = await groqService.parseJobDescriptionFromEmail(text);
+      } catch (aiError) {
+        console.log('⚠️ AI parsing failed, using basic extraction');
+        // Basic fallback
+        parsedJob = {
+          title: attachment.Subject.replace(/^(re:|fwd?:|fw:)\s*/i, '').trim(),
+          company: 'Company',
+          description: text.substring(0, 500),
+          requirements: {
+            skills: []
+          }
+        };
+      }
+    } catch (parseError: any) {
+      console.error('Failed to parse attachment:', parseError);
+      parsedJob = {
+        title: attachment.Subject,
+        company: 'Company',
+        description: attachment.Body,
+        requirements: {
+          skills: []
+        }
+      };
+    }
+
+    // Add email metadata
+    parsedJob.source = {
+      type: 'outlook-local',
+      email: attachment.From,
+      receivedDate: attachment.ReceivedDate,
+      subject: attachment.Subject,
+      fileName: attachment.FileName
+    };
+
+    // Cleanup temp file
+    localOutlookService.cleanupTempFiles(attachment.FilePath);
+
+    res.json({
+      success: true,
+      job: parsedJob,
+      message: `Imported from: ${attachment.FileName}`
+    });
+
+  } catch (error: any) {
+    console.error('❌ Error importing from Outlook:', error);
+    res.status(500).json({ 
+      error: error.message || 'Failed to import job description from Outlook',
+      success: false
+    });
+  }
+});
+
+/**
+ * GET /api/outlook/auth-status
+ * Check if user is authenticated
+ */
+router.get('/auth-status', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { email } = req.query;
+    
+    if (!email) {
+      res.json({ 
+        authenticated: false,
+        configured: outlookService.isConfigured()
+      });
+      return;
+    }
+
+    const tokenData = userTokens.get(email as string);
+    const isAuthenticated = tokenData && new Date(tokenData.expiresOn) > new Date();
+
+    res.json({ 
+      authenticated: isAuthenticated,
+      configured: outlookService.isConfigured(),
+      email: email
+    });
+  } catch (error: any) {
+    console.error('Error checking auth status:', error);
+    res.status(500).json({ 
+      error: 'Failed to check authentication status',
+      authenticated: false
+    });
+  }
+});
+
 export default router;
